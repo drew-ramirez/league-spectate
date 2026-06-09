@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Between Games Overlay</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main id="overlayRoot" class="between-overlay" hidden>
+    <section class="queue-panel">
+      <div class="eyebrow">League of Legends</div>
+      <div id="statusText" class="status">In Queue</div>
+      <div id="targetText" class="target">Waiting for target</div>
+
+      <div class="metrics" aria-label="Between games stats">
+        <div class="metric">
+          <div class="label">Time Since Last Game</div>
+          <div id="sinceLastGameText" class="value">--</div>
+        </div>
+        <div class="metric">
+          <div class="label">Win Loss</div>
+          <div id="recordText" class="value">--</div>
+        </div>
+        <div class="metric">
+          <div class="label">Avg KDA</div>
+          <div id="kdaText" class="value">--</div>
+        </div>
+      </div>
+
+      <div class="last-game">
+        <span class="label">Last Game</span>
+        <span id="lastGameText">--</span>
+      </div>
+      <div id="errorText" class="error" hidden></div>
+    </section>
+  </main>
+  <script src="/overlay.js"></script>
+</body>
+</html>
