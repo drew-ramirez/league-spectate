@@ -1,0 +1,11 @@
+{
+  "Scenes": [
+    "Idle",
+    "LoadingIntoGame",
+    "InGame",
+    "BetweenGames",
+    "PostGameSummary",
+    "ErrorUnavailable"
+  ],
+  "BrowserSourceUrl": "http://127.0.0.1:7331/"
+}
