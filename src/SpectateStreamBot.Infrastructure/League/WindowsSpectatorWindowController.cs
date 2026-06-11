@@ -7,15 +7,18 @@ namespace SpectateStreamBot.Infrastructure.League;
 public sealed class WindowsSpectatorWindowController : ISpectatorWindowController
 {
     private readonly WindowFinder _windowFinder;
+    private readonly WindowFocusService _windowFocusService;
     private readonly KeyboardInputSender _keyboardInputSender;
     private readonly SpectatorCameraTargetResolver _targetResolver;
 
     public WindowsSpectatorWindowController(
         WindowFinder windowFinder,
+        WindowFocusService windowFocusService,
         KeyboardInputSender keyboardInputSender,
         SpectatorCameraTargetResolver targetResolver)
     {
         _windowFinder = windowFinder;
+        _windowFocusService = windowFocusService;
         _keyboardInputSender = keyboardInputSender;
         _targetResolver = targetResolver;
     }
@@ -27,10 +30,10 @@ public sealed class WindowsSpectatorWindowController : ISpectatorWindowControlle
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_windowFinder.TryFindSpectatorWindow(out IntPtr handle)
-                && FocusSpectatorWindow(handle))
+                && _windowFocusService.TryFocusWindow(handle))
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
-                if (NativeMethods.GetForegroundWindow() == handle)
+                if (_windowFocusService.IsForegroundWindow(handle))
                 {
                     return true;
                 }
@@ -59,13 +62,13 @@ public sealed class WindowsSpectatorWindowController : ISpectatorWindowControlle
         }
 
         if (!_windowFinder.TryFindSpectatorWindow(out IntPtr handle)
-            || !FocusSpectatorWindow(handle))
+            || !_windowFocusService.TryFocusWindow(handle))
         {
             return false;
         }
 
         await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
-        if (NativeMethods.GetForegroundWindow() != handle)
+        if (!_windowFocusService.IsForegroundWindow(handle))
         {
             return false;
         }
@@ -85,58 +88,4 @@ public sealed class WindowsSpectatorWindowController : ISpectatorWindowControlle
             10 => "T",
             _ => ""
         };
-
-    private static bool FocusSpectatorWindow(IntPtr handle)
-    {
-        const int showRestore = 9;
-        NativeMethods.ShowWindow(handle, showRestore);
-
-        if (NativeMethods.SetForegroundWindow(handle)
-            && NativeMethods.GetForegroundWindow() == handle)
-        {
-            return true;
-        }
-
-        uint currentThreadId = NativeMethods.GetCurrentThreadId();
-        uint targetThreadId = NativeMethods.GetWindowThreadProcessId(handle, out _);
-        IntPtr foregroundWindow = NativeMethods.GetForegroundWindow();
-        uint foregroundThreadId = foregroundWindow == IntPtr.Zero
-            ? 0
-            : NativeMethods.GetWindowThreadProcessId(foregroundWindow, out _);
-
-        bool attachedToTarget = false;
-        bool attachedToForeground = false;
-        try
-        {
-            if (targetThreadId != 0 && targetThreadId != currentThreadId)
-            {
-                attachedToTarget = NativeMethods.AttachThreadInput(currentThreadId, targetThreadId, true);
-            }
-
-            if (foregroundThreadId != 0
-                && foregroundThreadId != currentThreadId
-                && foregroundThreadId != targetThreadId)
-            {
-                attachedToForeground = NativeMethods.AttachThreadInput(currentThreadId, foregroundThreadId, true);
-            }
-
-            NativeMethods.BringWindowToTop(handle);
-            NativeMethods.SetActiveWindow(handle);
-            NativeMethods.SetFocus(handle);
-            bool foregroundSet = NativeMethods.SetForegroundWindow(handle);
-            return NativeMethods.GetForegroundWindow() == handle || foregroundSet;
-        }
-        finally
-        {
-            if (attachedToForeground)
-            {
-                NativeMethods.AttachThreadInput(currentThreadId, foregroundThreadId, false);
-            }
-
-            if (attachedToTarget)
-            {
-                NativeMethods.AttachThreadInput(currentThreadId, targetThreadId, false);
-            }
-        }
-    }
 }

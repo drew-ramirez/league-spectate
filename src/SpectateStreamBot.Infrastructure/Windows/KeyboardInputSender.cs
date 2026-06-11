@@ -7,6 +7,7 @@ public sealed class KeyboardInputSender
 {
     private const uint InputKeyboard = 1;
     private const uint KeyEventScancode = 0x0008;
+    private const uint KeyEventUnicode = 0x0004;
     private const uint KeyEventKeyUp = 0x0002;
     private const uint MapVkToVsc = 0;
 
@@ -23,8 +24,11 @@ public sealed class KeyboardInputSender
             ["7"] = 0x37,
             ["8"] = 0x38,
             ["9"] = 0x39,
+            ["A"] = 0x41,
+            ["Ctrl"] = 0x11,
             ["D"] = 0x44,
             ["E"] = 0x45,
+            ["Enter"] = 0x0D,
             ["F7"] = 0x76,
             ["Q"] = 0x51,
             ["R"] = 0x52,
@@ -88,6 +92,55 @@ public sealed class KeyboardInputSender
         return Task.CompletedTask;
     }
 
+    public Task SendSelectAllAsync(CancellationToken cancellationToken) =>
+        SendChordAsync(["Ctrl", "A"], cancellationToken);
+
+    public Task SendEnterAsync(CancellationToken cancellationToken) =>
+        SendKeyAsync("Enter", cancellationToken);
+
+    public Task SendTextAsync(string text, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (string.IsNullOrEmpty(text))
+        {
+            return Task.CompletedTask;
+        }
+
+        List<NativeMethods.Input> inputs = new(text.Length * 2);
+        foreach (char value in text)
+        {
+            inputs.Add(CreateUnicodeKeyboardInput(value, keyUp: false));
+            inputs.Add(CreateUnicodeKeyboardInput(value, keyUp: true));
+        }
+
+        SendInputs(inputs);
+        return Task.CompletedTask;
+    }
+
+    private static Task SendChordAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (keys.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        List<NativeMethods.Input> inputs = new(keys.Count * 2);
+        foreach (string key in keys)
+        {
+            inputs.Add(CreateKeyboardInput(GetScanCode(key), keyUp: false));
+        }
+
+        for (int index = keys.Count - 1; index >= 0; index--)
+        {
+            inputs.Add(CreateKeyboardInput(GetScanCode(keys[index]), keyUp: true));
+        }
+
+        SendInputs(inputs);
+        return Task.CompletedTask;
+    }
+
     private static NativeMethods.Input CreateKeyboardInput(ushort scanCode, bool keyUp) =>
         new()
         {
@@ -104,4 +157,49 @@ public sealed class KeyboardInputSender
                 }
             }
         };
+
+    private static NativeMethods.Input CreateUnicodeKeyboardInput(char value, bool keyUp) =>
+        new()
+        {
+            Type = InputKeyboard,
+            Union = new NativeMethods.InputUnion
+            {
+                KeyboardInput = new NativeMethods.KeyboardInput
+                {
+                    VirtualKey = 0,
+                    ScanCode = value,
+                    Flags = KeyEventUnicode | (keyUp ? KeyEventKeyUp : 0),
+                    Time = 0,
+                    ExtraInfo = UIntPtr.Zero
+                }
+            }
+        };
+
+    private static ushort GetScanCode(string key)
+    {
+        if (!VirtualKeys.TryGetValue(key, out ushort virtualKey))
+        {
+            throw new ArgumentException($"Unsupported keyboard input key '{key}'.", nameof(key));
+        }
+
+        ushort scanCode = (ushort)NativeMethods.MapVirtualKey(virtualKey, MapVkToVsc);
+        if (scanCode == 0)
+        {
+            throw new ArgumentException($"Unsupported keyboard input key '{key}'.", nameof(key));
+        }
+
+        return scanCode;
+    }
+
+    private static void SendInputs(IReadOnlyList<NativeMethods.Input> inputs)
+    {
+        uint sent = NativeMethods.SendInput(
+            (uint)inputs.Count,
+            inputs.ToArray(),
+            Marshal.SizeOf<NativeMethods.Input>());
+        if (sent != inputs.Count)
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), $"SendInput sent {sent} of {inputs.Count} events.");
+        }
+    }
 }

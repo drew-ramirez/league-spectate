@@ -43,8 +43,11 @@ public static class Program
                 services.AddSingleton<SpectatorCommandBuilder>();
                 services.AddSingleton<ObsSceneNames>();
                 services.AddSingleton<WindowFinder>();
+                services.AddSingleton<WindowFocusService>();
                 services.AddSingleton<ProcessFinder>();
                 services.AddSingleton<KeyboardInputSender>();
+                services.AddSingleton<MouseInputSender>();
+                services.AddSingleton<IDesktopAutomation, WindowsDesktopAutomation>();
                 services.AddSingleton<SpectatorCameraTargetResolver>();
                 services.AddSingleton<SqliteConnectionFactory>();
                 services.AddSingleton<IObsWebSocketTransportFactory, ClientWebSocketObsTransportFactory>();
