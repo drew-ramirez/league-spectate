@@ -5,6 +5,7 @@ using SpectateStreamBot.Core.Models;
 using SpectateStreamBot.Core.Ports;
 using SpectateStreamBot.Core.StateMachine;
 using SpectateStreamBot.Infrastructure.Configuration;
+using SpectateStreamBot.Infrastructure.League;
 using Xunit;
 
 namespace SpectateStreamBot.App.Tests;
@@ -29,9 +30,11 @@ public sealed class WorkerLoopTests
             launcher,
             overlayWriter,
             new MockMatchRepository(),
+            new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
             Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
             Options.Create(new ObsOptions()),
+            Options.Create(new LeagueOptions()),
             Options.Create(new StreamOptions()),
             NullLogger<StreamSupervisor>.Instance);
 
@@ -65,9 +68,11 @@ public sealed class WorkerLoopTests
             launcher,
             overlayWriter,
             new MockMatchRepository(),
+            new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
             Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
             Options.Create(new ObsOptions()),
+            Options.Create(new LeagueOptions()),
             Options.Create(new StreamOptions()),
             NullLogger<StreamSupervisor>.Instance);
 
@@ -98,9 +103,11 @@ public sealed class WorkerLoopTests
             launcher,
             overlayWriter,
             new MockMatchRepository(),
+            new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
             Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
             Options.Create(new ObsOptions()),
+            Options.Create(new LeagueOptions()),
             Options.Create(new StreamOptions()),
             NullLogger<StreamSupervisor>.Instance);
 
@@ -129,9 +136,11 @@ public sealed class WorkerLoopTests
             launcher,
             overlayWriter,
             new MockMatchRepository(),
+            new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
             Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
             Options.Create(new ObsOptions()),
+            Options.Create(new LeagueOptions()),
             Options.Create(new StreamOptions()),
             NullLogger<StreamSupervisor>.Instance);
 
@@ -268,6 +277,17 @@ public sealed class WorkerLoopTests
             SessionState = SpectatorSessionState.Exited;
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class MockWindowController : ISpectatorWindowController
+    {
+        public Task<bool> WaitForAndFocusAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+            Task.FromResult(true);
+
+        public Task EnableDirectedCameraAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task<bool> FollowParticipantAsync(GameParticipant participant, RiotId? target, CancellationToken cancellationToken) =>
+            Task.FromResult(true);
     }
 
     private sealed class MockOverlayWriter : IOverlayStateWriter

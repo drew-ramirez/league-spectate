@@ -7,6 +7,12 @@ namespace SpectateStreamBot.Infrastructure.League;
 
 public sealed class SpectatorCameraTargetResolver
 {
+    private static readonly string[] GameplayStartedMarkers =
+    [
+        "Received Game Start Packet",
+        "GAMESTATE_GAMELOOP"
+    ];
+
     private static readonly Regex RosterLineRegex = new(
         @"CONNECTION READY \| Team(?<team>Order|Chaos) (?<order>[0-4])\) '(?<riotId>.*?)' - Champion\(.*?\).*?TeamBuilderRole\((?<role>[^)]+)\)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -70,6 +76,7 @@ public sealed class SpectatorCameraTargetResolver
     {
         slot = 0;
         int resolvedSlot = 0;
+        bool gameplayStarted = false;
         using FileStream stream = new(
             logPath,
             FileMode.Open,
@@ -78,6 +85,11 @@ public sealed class SpectatorCameraTargetResolver
         using StreamReader reader = new(stream);
         while (reader.ReadLine() is { } line)
         {
+            if (GameplayStartedMarkers.Any(marker => line.Contains(marker, StringComparison.Ordinal)))
+            {
+                gameplayStarted = true;
+            }
+
             Match match = RosterLineRegex.Match(line);
             if (!match.Success)
             {
@@ -101,7 +113,7 @@ public sealed class SpectatorCameraTargetResolver
             resolvedSlot = baseSlot + roleIndex;
         }
 
-        if (resolvedSlot is >= 1 and <= 10)
+        if (gameplayStarted && resolvedSlot is >= 1 and <= 10)
         {
             slot = resolvedSlot;
             return true;

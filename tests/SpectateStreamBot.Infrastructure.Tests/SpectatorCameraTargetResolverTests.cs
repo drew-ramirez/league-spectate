@@ -15,7 +15,8 @@ public sealed class SpectatorCameraTargetResolverTests : IDisposable
     {
         SpectatorCameraTargetResolver resolver = CreateResolver(
             [
-                "CONNECTION READY | TeamOrder 0) 'Katsuneri#keb' - Champion(Ornn) SkinID(0) TeamBuilderRole(TOP) PUUID() ConnectionState(Disconnected)"
+                "CONNECTION READY | TeamOrder 0) 'Katsuneri#keb' - Champion(Ornn) SkinID(0) TeamBuilderRole(TOP) PUUID() ConnectionState(Disconnected)",
+                "FLOW| Switching Game State from GAMESTATE_SPAWN to GAMESTATE_GAMELOOP for reason Received Game Start Packet."
             ]);
 
         bool resolved = resolver.TryResolveSlot(new RiotId("Katsuneri", "keb"), out int slot);
@@ -29,7 +30,8 @@ public sealed class SpectatorCameraTargetResolverTests : IDisposable
     {
         SpectatorCameraTargetResolver resolver = CreateResolver(
             [
-                "CONNECTION READY | TeamChaos 4) 'Support Name#NA1' - Champion(Sona) SkinID(17) TeamBuilderRole(UTILITY) PUUID() ConnectionState(Disconnected)"
+                "CONNECTION READY | TeamChaos 4) 'Support Name#NA1' - Champion(Sona) SkinID(17) TeamBuilderRole(UTILITY) PUUID() ConnectionState(Disconnected)",
+                "FLOW| Switching Game State from GAMESTATE_SPAWN to GAMESTATE_GAMELOOP for reason Received Game Start Packet."
             ]);
 
         bool resolved = resolver.TryResolveSlot(new RiotId("Support Name", "NA1"), out int slot);
@@ -43,7 +45,22 @@ public sealed class SpectatorCameraTargetResolverTests : IDisposable
     {
         SpectatorCameraTargetResolver resolver = CreateResolver(
             [
-                "CONNECTION READY | TeamOrder 0) 'Someone Else#NA1' - Champion(Ornn) SkinID(0) TeamBuilderRole(TOP) PUUID() ConnectionState(Disconnected)"
+                "CONNECTION READY | TeamOrder 0) 'Someone Else#NA1' - Champion(Ornn) SkinID(0) TeamBuilderRole(TOP) PUUID() ConnectionState(Disconnected)",
+                "FLOW| Switching Game State from GAMESTATE_SPAWN to GAMESTATE_GAMELOOP for reason Received Game Start Packet."
+            ]);
+
+        bool resolved = resolver.TryResolveSlot(new RiotId("Katsuneri", "keb"), out int slot);
+
+        Assert.False(resolved);
+        Assert.Equal(0, slot);
+    }
+
+    [Fact]
+    public void TryResolveSlot_BeforeGameplayStarts_ReturnsFalse()
+    {
+        SpectatorCameraTargetResolver resolver = CreateResolver(
+            [
+                "CONNECTION READY | TeamChaos 0) 'Katsuneri#keb' - Champion(Jax) SkinID(0) TeamBuilderRole(TOP) PUUID() ConnectionState(Disconnected)"
             ]);
 
         bool resolved = resolver.TryResolveSlot(new RiotId("Katsuneri", "keb"), out int slot);

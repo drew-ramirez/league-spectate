@@ -4,6 +4,7 @@ using SpectateStreamBot.Core.Models;
 using SpectateStreamBot.Core.Ports;
 using SpectateStreamBot.Core.StateMachine;
 using SpectateStreamBot.Infrastructure.Configuration;
+using SpectateStreamBot.Infrastructure.League;
 using SpectateStreamBot.Infrastructure.Riot;
 
 namespace SpectateStreamBot.App;
@@ -18,9 +19,11 @@ public sealed class StreamSupervisor
     private readonly ILeagueSpectatorLauncher _leagueLauncher;
     private readonly IOverlayStateWriter _overlayWriter;
     private readonly IMatchRepository _matchRepository;
+    private readonly CameraFollowService _cameraFollowService;
     private readonly ISystemClock _clock;
     private readonly RiotOptions _riotOptions;
     private readonly ObsOptions _obsOptions;
+    private readonly LeagueOptions _leagueOptions;
     private readonly StreamOptions _streamOptions;
     private readonly ILogger<StreamSupervisor> _logger;
     private readonly StreamSupervisorStateMachine _stateMachine = new();
@@ -31,6 +34,9 @@ public sealed class StreamSupervisor
     private DateTimeOffset? _betweenGamesSince;
     private long? _currentLaunchGameId;
     private int _currentLaunchAttempts;
+    private Task? _cameraFollowTask;
+    private long? _cameraFollowGameId;
+    private bool _cameraFollowSucceeded;
     private bool _streamActive;
     private TimeSpan _nextDelay;
     private const int MaxLaunchAttemptsPerGame = 3;
@@ -44,9 +50,11 @@ public sealed class StreamSupervisor
         ILeagueSpectatorLauncher leagueLauncher,
         IOverlayStateWriter overlayWriter,
         IMatchRepository matchRepository,
+        CameraFollowService cameraFollowService,
         ISystemClock clock,
         IOptions<RiotOptions> riotOptions,
         IOptions<ObsOptions> obsOptions,
+        IOptions<LeagueOptions> leagueOptions,
         IOptions<StreamOptions> streamOptions,
         ILogger<StreamSupervisor> logger)
     {
@@ -58,9 +66,11 @@ public sealed class StreamSupervisor
         _leagueLauncher = leagueLauncher;
         _overlayWriter = overlayWriter;
         _matchRepository = matchRepository;
+        _cameraFollowService = cameraFollowService;
         _clock = clock;
         _riotOptions = riotOptions.Value;
         _obsOptions = obsOptions.Value;
+        _leagueOptions = leagueOptions.Value;
         _streamOptions = streamOptions.Value;
         _logger = logger;
         _nextDelay = TimeSpan.FromSeconds(Math.Max(1, _riotOptions.PollSeconds));
@@ -145,6 +155,7 @@ public sealed class StreamSupervisor
                 }
 
                 await WriteInGameAsync(activeGame, cancellationToken);
+                EnsureCameraFollowStarted(activeGame, cancellationToken);
                 return;
             }
 
@@ -172,6 +183,7 @@ public sealed class StreamSupervisor
         {
             _currentLaunchGameId = activeGame.GameId;
             _currentLaunchAttempts = 0;
+            ResetCameraFollowState();
         }
 
         while (_currentLaunchAttempts < MaxLaunchAttemptsPerGame)
@@ -222,12 +234,14 @@ public sealed class StreamSupervisor
             null,
             cancellationToken);
         await WriteInGameAsync(activeGame, cancellationToken);
+        EnsureCameraFollowStarted(activeGame, cancellationToken);
     }
 
     private async Task FinishGameAsync(CancellationToken cancellationToken)
     {
         StreamSession finishedSession = _currentSession
             ?? throw new InvalidOperationException("Cannot finish a game without an active stream session.");
+        ResetCameraFollowState();
         _stateMachine.Apply(BotEvent.ActiveGameMissing, _clock.Now);
         await TrySetSceneAsync(_obsOptions.ScenePostGame, cancellationToken);
         await TryStopSpectatorSessionAsync(finishedSession, cancellationToken);
@@ -249,9 +263,63 @@ public sealed class StreamSupervisor
         await WriteOverlayAsync("between_games", null, lastGame, rollingStats, null, cancellationToken);
     }
 
+    private void EnsureCameraFollowStarted(ActiveGame activeGame, CancellationToken cancellationToken)
+    {
+        if (_cameraFollowSucceeded)
+        {
+            return;
+        }
+
+        if (_cameraFollowGameId == activeGame.GameId && _cameraFollowTask is { IsCompleted: false })
+        {
+            return;
+        }
+
+        _cameraFollowGameId = activeGame.GameId;
+        GameParticipant? targetParticipant = activeGame.Participants
+            .FirstOrDefault(participant => string.Equals(participant.Puuid, _targetPuuid, StringComparison.Ordinal));
+        _cameraFollowTask = RunCameraFollowAsync(activeGame.GameId, targetParticipant, cancellationToken);
+    }
+
+    private async Task RunCameraFollowAsync(
+        long gameId,
+        GameParticipant? targetParticipant,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            bool applied = await _cameraFollowService.TryApplyInitialCameraAsync(
+                targetParticipant,
+                _target,
+                _leagueOptions.PreferDirectedCamera,
+                _leagueOptions.TargetFollowEnabled,
+                cancellationToken);
+
+            if (_cameraFollowGameId == gameId)
+            {
+                _cameraFollowSucceeded = applied;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Camera follow task failed for game {GameId}.", gameId);
+        }
+    }
+
+    private void ResetCameraFollowState()
+    {
+        _cameraFollowTask = null;
+        _cameraFollowGameId = null;
+        _cameraFollowSucceeded = false;
+    }
+
     private void ClearCurrentSession()
     {
         _currentSession = null;
+        ResetCameraFollowState();
     }
 
     private async Task TryStopSpectatorSessionAsync(StreamSession session, CancellationToken cancellationToken)
