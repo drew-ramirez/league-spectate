@@ -12,6 +12,8 @@ public sealed class BotOptions
 
     public OverlayOptions Overlay { get; init; } = new();
 
+    public PorofessorOptions Porofessor { get; init; } = new();
+
     public StreamOptions Stream { get; init; } = new();
 
     public StorageOptions Storage { get; init; } = new();
