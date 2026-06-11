@@ -29,7 +29,6 @@ public sealed class ObsTestCommand
             _scenes.Loading,
             _scenes.InGame,
             _scenes.BetweenGames,
-            _scenes.PostGame,
             _scenes.Error
         ];
 

@@ -262,7 +262,6 @@ public sealed class StreamSupervisor
             ?? throw new InvalidOperationException("Cannot finish a game without an active stream session.");
         ResetCameraFollowState();
         _stateMachine.Apply(BotEvent.ActiveGameMissing, _clock.Now);
-        await TrySetSceneAsync(_obsOptions.ScenePostGame, cancellationToken);
         await TryStopSpectatorSessionAsync(finishedSession, cancellationToken);
         await WriteOverlayAsync("postgame", finishedSession.ActiveGame, null, null, null, cancellationToken);
 

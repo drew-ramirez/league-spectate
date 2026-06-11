@@ -12,7 +12,6 @@ public sealed class ObsSceneNames
         Loading = value.SceneLoading;
         InGame = value.SceneInGame;
         BetweenGames = value.SceneBetweenGames;
-        PostGame = value.ScenePostGame;
         Error = value.SceneError;
     }
 
@@ -23,8 +22,6 @@ public sealed class ObsSceneNames
     public string InGame { get; }
 
     public string BetweenGames { get; }
-
-    public string PostGame { get; }
 
     public string Error { get; }
 }

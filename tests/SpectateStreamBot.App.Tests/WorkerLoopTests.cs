@@ -230,7 +230,7 @@ public sealed class WorkerLoopTests
         await supervisor.RunOnceAsync(CancellationToken.None);
 
         Assert.Equal(1, launcher.StopCount);
-        Assert.Contains("PostGameSummary", obsController.SceneHistory);
+        Assert.DoesNotContain("PostGameSummary", obsController.SceneHistory);
         Assert.Contains("BetweenGames", obsController.SceneHistory);
         Assert.Contains(overlayWriter.States, state => state.Status == "postgame");
         Assert.Contains(overlayWriter.States, state => state.Status == "between_games");

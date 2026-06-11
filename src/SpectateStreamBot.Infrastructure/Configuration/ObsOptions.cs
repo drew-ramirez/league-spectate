@@ -16,7 +16,5 @@ public sealed class ObsOptions
 
     public string SceneBetweenGames { get; init; } = "BetweenGames";
 
-    public string ScenePostGame { get; init; } = "PostGameSummary";
-
     public string SceneError { get; init; } = "ErrorUnavailable";
 }
