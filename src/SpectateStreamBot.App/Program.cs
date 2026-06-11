@@ -8,6 +8,7 @@ using SpectateStreamBot.Infrastructure.Configuration;
 using SpectateStreamBot.Infrastructure.League;
 using SpectateStreamBot.Infrastructure.Obs;
 using SpectateStreamBot.Infrastructure.Overlay;
+using SpectateStreamBot.Infrastructure.Porofessor;
 using SpectateStreamBot.Infrastructure.Riot;
 using SpectateStreamBot.Infrastructure.Storage;
 using SpectateStreamBot.Infrastructure.Twitch;
@@ -36,6 +37,7 @@ public static class Program
                 services.Configure<ObsOptions>(configuration.GetSection("Obs"));
                 services.Configure<TwitchOptions>(configuration.GetSection("Twitch"));
                 services.Configure<OverlayOptions>(configuration.GetSection("Overlay"));
+                services.Configure<PorofessorOptions>(configuration.GetSection("Porofessor"));
                 services.Configure<StreamOptions>(configuration.GetSection("Stream"));
                 services.Configure<StorageOptions>(configuration.GetSection("Storage"));
 
@@ -63,6 +65,7 @@ public static class Program
                 services.AddTransient<ITwitchController, TwitchChannelMetadataService>();
                 services.AddTransient<ILeagueSpectatorLauncher, LeagueSpectatorLauncher>();
                 services.AddTransient<ISpectatorWindowController, WindowsSpectatorWindowController>();
+                services.AddTransient<IBetweenGamesScenePreparer, PorofessorDesktopNavigator>();
                 services.AddTransient<IOverlayStateWriter, OverlayStateWriter>();
                 services.AddTransient<IMatchRepository, MatchRepository>();
                 services.AddTransient<CameraFollowService>();
@@ -71,6 +74,7 @@ public static class Program
                 services.AddTransient<ObsTestCommand>();
                 services.AddTransient<LaunchTestCommand>();
                 services.AddTransient<FocusTargetCommand>();
+                services.AddTransient<PorofessorTestCommand>();
                 services.AddTransient<RunBotCommand>();
                 services.AddSingleton<StreamSupervisor>();
                 services.AddHostedService<Worker>();
@@ -84,6 +88,7 @@ public static class Program
             "obs-test" => await host.Services.GetRequiredService<ObsTestCommand>().ExecuteAsync(args.Skip(1).ToArray()),
             "launch-test" => await host.Services.GetRequiredService<LaunchTestCommand>().ExecuteAsync(args.Skip(1).ToArray()),
             "focus-target" => await host.Services.GetRequiredService<FocusTargetCommand>().ExecuteAsync(args.Skip(1).ToArray()),
+            "porofessor-test" => await host.Services.GetRequiredService<PorofessorTestCommand>().ExecuteAsync(args.Skip(1).ToArray()),
             "run" => await host.Services.GetRequiredService<RunBotCommand>().ExecuteAsync(host, args.Skip(1).ToArray()),
             _ => PrintHelp()
         };
@@ -96,6 +101,7 @@ public static class Program
         Console.WriteLine("  obs-test     Verify configured OBS scenes.");
         Console.WriteLine("  launch-test  Build a spectator command from fake active-game data.");
         Console.WriteLine("  focus-target Focus the current spectator window on the configured target.");
+        Console.WriteLine("  porofessor-test Navigate Porofessor to the configured target's latest match.");
         Console.WriteLine("  run          Start the supervisor worker loop.");
         return 0;
     }

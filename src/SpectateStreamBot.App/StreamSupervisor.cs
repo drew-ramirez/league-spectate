@@ -18,6 +18,7 @@ public sealed class StreamSupervisor
     private readonly ITwitchController _twitchController;
     private readonly ILeagueSpectatorLauncher _leagueLauncher;
     private readonly IOverlayStateWriter _overlayWriter;
+    private readonly IBetweenGamesScenePreparer _betweenGamesScenePreparer;
     private readonly IMatchRepository _matchRepository;
     private readonly CameraFollowService _cameraFollowService;
     private readonly ISystemClock _clock;
@@ -49,6 +50,7 @@ public sealed class StreamSupervisor
         ITwitchController twitchController,
         ILeagueSpectatorLauncher leagueLauncher,
         IOverlayStateWriter overlayWriter,
+        IBetweenGamesScenePreparer betweenGamesScenePreparer,
         IMatchRepository matchRepository,
         CameraFollowService cameraFollowService,
         ISystemClock clock,
@@ -65,6 +67,7 @@ public sealed class StreamSupervisor
         _twitchController = twitchController;
         _leagueLauncher = leagueLauncher;
         _overlayWriter = overlayWriter;
+        _betweenGamesScenePreparer = betweenGamesScenePreparer;
         _matchRepository = matchRepository;
         _cameraFollowService = cameraFollowService;
         _clock = clock;
@@ -276,6 +279,7 @@ public sealed class StreamSupervisor
         await WriteOverlayAsync("postgame", finishedSession.ActiveGame, lastGame, rollingStats, null, cancellationToken);
 
         _currentSession = null;
+        await TryPrepareBetweenGamesSceneAsync(lastGame, cancellationToken);
         _betweenGamesSince = _clock.Now;
         await TrySetSceneAsync(_obsOptions.SceneBetweenGames, cancellationToken);
         await WriteOverlayAsync("between_games", null, lastGame, rollingStats, null, cancellationToken);
@@ -462,6 +466,23 @@ public sealed class StreamSupervisor
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Failed to switch OBS scene to {SceneName}.", sceneName);
+        }
+    }
+
+    private async Task TryPrepareBetweenGamesSceneAsync(MatchSummary? lastGame, CancellationToken cancellationToken)
+    {
+        RiotId target = _target ?? new RiotId(_riotOptions.GameName, _riotOptions.TagLine);
+        try
+        {
+            bool prepared = await _betweenGamesScenePreparer.PrepareAsync(target, lastGame, cancellationToken);
+            if (!prepared)
+            {
+                _logger.LogWarning("Between-games scene preparation did not complete. Switching OBS anyway.");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Between-games scene preparation failed. Switching OBS anyway.");
         }
     }
 

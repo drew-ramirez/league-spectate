@@ -13,6 +13,12 @@ namespace SpectateStreamBot.App.Tests;
 public sealed class WorkerLoopTests
 {
     [Fact]
+    public void Program_TypeExists()
+    {
+        Assert.Equal("SpectateStreamBot.App.Program", typeof(Program).FullName);
+    }
+
+    [Fact]
     public async Task RunOnceAsync_WithActiveGame_LaunchesAndStartsStream()
     {
         ActiveGame activeGame = CreateActiveGame();
@@ -29,6 +35,7 @@ public sealed class WorkerLoopTests
             new MockTwitchController(),
             launcher,
             overlayWriter,
+            new MockBetweenGamesScenePreparer(),
             new MockMatchRepository(),
             new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
@@ -67,6 +74,7 @@ public sealed class WorkerLoopTests
             new MockTwitchController(),
             launcher,
             overlayWriter,
+            new MockBetweenGamesScenePreparer(),
             new MockMatchRepository(),
             new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
@@ -102,6 +110,7 @@ public sealed class WorkerLoopTests
             new MockTwitchController(),
             launcher,
             overlayWriter,
+            new MockBetweenGamesScenePreparer(),
             new MockMatchRepository(),
             new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
@@ -135,6 +144,7 @@ public sealed class WorkerLoopTests
             new MockTwitchController(),
             launcher,
             overlayWriter,
+            new MockBetweenGamesScenePreparer(),
             new MockMatchRepository(),
             new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
@@ -162,6 +172,7 @@ public sealed class WorkerLoopTests
         MockObsController obsController = new();
         MockLeagueLauncher launcher = new() { SessionState = SpectatorSessionState.Running };
         MockOverlayWriter overlayWriter = new();
+        MockBetweenGamesScenePreparer betweenGamesScenePreparer = new();
         MockClock clock = new(DateTimeOffset.UnixEpoch.AddMinutes(10));
         StreamSupervisor supervisor = new(
             new MockRiotAccountClient(),
@@ -171,6 +182,7 @@ public sealed class WorkerLoopTests
             new MockTwitchController(),
             launcher,
             overlayWriter,
+            betweenGamesScenePreparer,
             new MockMatchRepository(),
             new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
@@ -193,6 +205,7 @@ public sealed class WorkerLoopTests
         Assert.DoesNotContain("BetweenGames", obsController.SceneHistory);
         Assert.Contains(overlayWriter.States, state => state.Status == "ingame");
         Assert.Equal(0, launcher.StopCount);
+        Assert.Equal(0, betweenGamesScenePreparer.PrepareCount);
     }
 
     [Fact]
@@ -200,9 +213,11 @@ public sealed class WorkerLoopTests
     {
         ActiveGame activeGame = CreateActiveGame();
         MockRiotSpectatorClient spectatorClient = new(activeGame);
-        MockObsController obsController = new();
+        List<string> events = new();
+        MockObsController obsController = new(events);
         MockLeagueLauncher launcher = new();
         MockOverlayWriter overlayWriter = new();
+        MockBetweenGamesScenePreparer betweenGamesScenePreparer = new(events);
         MockClock clock = new(DateTimeOffset.UnixEpoch.AddMinutes(10));
         StreamSupervisor supervisor = new(
             new MockRiotAccountClient(),
@@ -212,6 +227,7 @@ public sealed class WorkerLoopTests
             new MockTwitchController(),
             launcher,
             overlayWriter,
+            betweenGamesScenePreparer,
             new MockMatchRepository(),
             new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
             clock,
@@ -230,10 +246,52 @@ public sealed class WorkerLoopTests
         await supervisor.RunOnceAsync(CancellationToken.None);
 
         Assert.Equal(1, launcher.StopCount);
+        Assert.Equal(1, betweenGamesScenePreparer.PrepareCount);
         Assert.DoesNotContain("PostGameSummary", obsController.SceneHistory);
         Assert.Contains("BetweenGames", obsController.SceneHistory);
+        Assert.True(events.IndexOf("prepare") < events.IndexOf("scene:BetweenGames"));
         Assert.Contains(overlayWriter.States, state => state.Status == "postgame");
         Assert.Contains(overlayWriter.States, state => state.Status == "between_games");
+    }
+
+    [Fact]
+    public async Task RunOnceAsync_WhenBetweenGamesPreparationFails_StillSwitchesBetweenGames()
+    {
+        ActiveGame activeGame = CreateActiveGame();
+        MockRiotSpectatorClient spectatorClient = new(activeGame);
+        MockObsController obsController = new();
+        MockLeagueLauncher launcher = new();
+        MockOverlayWriter overlayWriter = new();
+        MockBetweenGamesScenePreparer betweenGamesScenePreparer = new() { Result = false };
+        MockClock clock = new(DateTimeOffset.UnixEpoch.AddMinutes(10));
+        StreamSupervisor supervisor = new(
+            new MockRiotAccountClient(),
+            spectatorClient,
+            new MockRiotMatchClient(),
+            obsController,
+            new MockTwitchController(),
+            launcher,
+            overlayWriter,
+            betweenGamesScenePreparer,
+            new MockMatchRepository(),
+            new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
+            clock,
+            Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
+            Options.Create(new ObsOptions()),
+            Options.Create(new LeagueOptions()),
+            Options.Create(new StreamOptions()),
+            NullLogger<StreamSupervisor>.Instance);
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+        obsController.SceneHistory.Clear();
+        spectatorClient.ActiveGame = null;
+        launcher.SessionState = SpectatorSessionState.Finished;
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, betweenGamesScenePreparer.PrepareCount);
+        Assert.DoesNotContain("PostGameSummary", obsController.SceneHistory);
+        Assert.Contains("BetweenGames", obsController.SceneHistory);
     }
 
     private static ActiveGame CreateActiveGame() =>
@@ -277,6 +335,13 @@ public sealed class WorkerLoopTests
 
     private sealed class MockObsController : IObsController
     {
+        private readonly List<string>? _events;
+
+        public MockObsController(List<string>? events = null)
+        {
+            _events = events;
+        }
+
         public List<string> SceneHistory { get; } = new();
 
         public int StartCount { get; private set; }
@@ -286,6 +351,7 @@ public sealed class WorkerLoopTests
         public Task SetSceneAsync(string sceneName, CancellationToken cancellationToken)
         {
             SceneHistory.Add(sceneName);
+            _events?.Add($"scene:{sceneName}");
             return Task.CompletedTask;
         }
 
@@ -307,6 +373,30 @@ public sealed class WorkerLoopTests
 
         public Task<bool> EnsureSceneExistsAsync(string sceneName, CancellationToken cancellationToken) =>
             Task.FromResult(true);
+    }
+
+    private sealed class MockBetweenGamesScenePreparer : IBetweenGamesScenePreparer
+    {
+        private readonly List<string>? _events;
+
+        public MockBetweenGamesScenePreparer(List<string>? events = null)
+        {
+            _events = events;
+        }
+
+        public bool Result { get; set; } = true;
+
+        public int PrepareCount { get; private set; }
+
+        public Task<bool> PrepareAsync(
+            RiotId target,
+            MatchSummary? lastGame,
+            CancellationToken cancellationToken)
+        {
+            PrepareCount++;
+            _events?.Add("prepare");
+            return Task.FromResult(Result);
+        }
     }
 
     private sealed class MockTwitchController : ITwitchController
