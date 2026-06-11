@@ -26,11 +26,15 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
 
     private readonly SpectatorCommandBuilder _commandBuilder;
     private readonly ILogger<LeagueSpectatorLauncher> _logger;
-    public LeagueSpectatorLauncher(SpectatorCommandBuilder commandBuilder, ILogger<LeagueSpectatorLauncher> logger)
+
+    public LeagueSpectatorLauncher(
+        SpectatorCommandBuilder commandBuilder,
+        ILogger<LeagueSpectatorLauncher> logger)
     {
         _commandBuilder = commandBuilder;
         _logger = logger;
     }
+
     public async Task<StreamSession> LaunchAsync(
         ActiveGame activeGame,
         RiotId? target,
@@ -42,21 +46,27 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             "Launching League spectator. FileName={FileName}; Arguments={Arguments}",
             command.FileName,
             RedactLaunchSecrets(string.Join(" | ", command.Arguments), activeGame, targetPuuid));
+
         using Process process = await TryStartThroughLeagueClientApiAsync(activeGame, target, targetPuuid, command, cancellationToken)
             ?? StartProcess(command);
+
         _logger.LogInformation("League spectator process is ready with PID {ProcessId}.", process.Id);
         await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
         if (process.HasExited)
         {
             throw new InvalidOperationException($"League spectator process exited immediately with code {process.ExitCode}.");
         }
-        return new StreamSession(Guid.NewGuid(), activeGame, DateTimeOffset.UtcNow, ProcessId: process.Id);
+
+        StreamSession session = new(Guid.NewGuid(), activeGame, DateTimeOffset.UtcNow, ProcessId: process.Id);
+        return session;
     }
+
     public bool IsSessionRunning(StreamSession session)
     {
         using Process? process = TryGetSessionProcess(session);
         return process is not null && !process.HasExited;
     }
+
     public SpectatorSessionState GetSessionState(StreamSession session)
     {
         using Process? process = TryGetSessionProcess(session);
@@ -75,6 +85,7 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             ? SpectatorSessionState.Finished
             : SpectatorSessionState.Running;
     }
+
     public async Task StopSessionAsync(StreamSession session, CancellationToken cancellationToken)
     {
         using Process? process = TryGetSessionProcess(session);
@@ -82,25 +93,32 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         {
             return;
         }
+
         _logger.LogInformation("Stopping League spectator process PID {ProcessId}.", process.Id);
         await StopProcessAsync(process, session.ProcessId, cancellationToken);
     }
-    private async Task StopProcessAsync(Process process, int? loggedProcessId, CancellationToken cancellationToken)
+
+    private async Task StopProcessAsync(
+        Process process,
+        int? loggedProcessId,
+        CancellationToken cancellationToken)
     {
         try
         {
             if (process.CloseMainWindow())
             {
-                for (int attempt = 0; attempt < 10 && !process.HasExited; attempt++)
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+                    if (process.HasExited)
+                    {
+                        return;
+                    }
                 }
             }
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(cancellationToken);
-            }
+
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(cancellationToken);
         }
         catch (InvalidOperationException)
         {
@@ -110,21 +128,32 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             _logger.LogWarning(ex, "Failed to stop League spectator process PID {ProcessId}.", loggedProcessId);
         }
     }
+
     private static Process? TryGetSessionProcess(StreamSession session)
     {
         if (session.ProcessId is null)
         {
             return null;
         }
+
         try
         {
             return Process.GetProcessById(session.ProcessId.Value);
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        catch (ArgumentException)
+        {
+            return null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+        catch (Win32Exception)
         {
             return null;
         }
     }
+
     private Process StartProcess(SpectatorCommand command)
     {
         ProcessStartInfo startInfo = new()
@@ -138,6 +167,7 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         {
             startInfo.ArgumentList.Add(argument);
         }
+
         try
         {
             return Process.Start(startInfo)
@@ -147,6 +177,7 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         {
             _logger.LogWarning(ex, "Direct League spectator launch was denied. Retrying through Windows shell.");
         }
+
         ProcessStartInfo shellStartInfo = new()
         {
             FileName = command.FileName,
@@ -154,9 +185,11 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             UseShellExecute = true,
             Arguments = BuildArgumentString(command.Arguments)
         };
+
         return Process.Start(shellStartInfo)
             ?? throw new InvalidOperationException("Failed to launch League spectator process through Windows shell.");
     }
+
     private async Task<Process?> TryStartThroughLeagueClientApiAsync(
         ActiveGame activeGame,
         RiotId? target,
@@ -169,17 +202,23 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         {
             return null;
         }
+
         LeagueClientLockfile? lockfile = TryReadLeagueClientLockfile(lockfilePath);
         if (lockfile is null)
         {
             return null;
         }
+
         string? participantPuuid = string.IsNullOrWhiteSpace(targetPuuid)
-            ? activeGame.Participants.FirstOrDefault(participant => !string.IsNullOrWhiteSpace(participant.Puuid))?.Puuid
+            ? activeGame.Participants
+            .FirstOrDefault(participant => !string.IsNullOrWhiteSpace(participant.Puuid))
+            ?.Puuid
             : targetPuuid;
+
         using HttpClientHandler handler = new()
         {
-            ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+            ServerCertificateCustomValidationCallback =
+                HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
         };
         using HttpClient client = new(handler)
         {
@@ -187,25 +226,29 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         };
         string credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes($"riot:{lockfile.Password}"));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+
         await EnsureLeagueClientLoggedInAsync(client, cancellationToken);
         await StopFinishedExistingWatchAsync(client, command.FileName, activeGame.GameId, cancellationToken);
         HashSet<int> existingGameProcessIds = Process.GetProcessesByName("League of Legends")
             .Select(process => process.Id)
             .ToHashSet();
+
         string? leagueClientPuuid = await TryResolveLeagueClientPuuidAsync(client, target, cancellationToken);
         string? launchPuuid = leagueClientPuuid ?? participantPuuid;
         if (!string.IsNullOrWhiteSpace(leagueClientPuuid))
         {
             _logger.LogInformation("Resolved target through League Client for spectator launch.");
         }
+
         object spectateGameInfo = new
         {
             dropInSpectateGameId = activeGame.GameId.ToString(),
             gameQueueType = GetQueueType(activeGame.GameQueueConfigId),
             allowObserveMode = "ALL",
-            puuid = launchPuuid ?? string.Empty,
+            puuid = launchPuuid ?? "",
             spectatorKey = activeGame.EncryptionKey
         };
+
         (string Path, object Body)[] requests =
         [
             ("/lol-gameflow/v2/spectate/launch", spectateGameInfo),
@@ -213,14 +256,23 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             ("/lol-spectator/v1/spectate/launch", spectateGameInfo),
             ("/lol-spectator/v1/spectate/launch", new { spectateGameInfo })
         ];
+
         List<string> launchErrors = new();
         foreach (string targetName in GetClientSpectateTargetNames(target))
         {
-            LaunchAttemptResult result = await PostJsonAsync(client, "/lol-gameflow/v1/spectate/launch", targetName, cancellationToken);
+            LaunchAttemptResult result = await PostJsonAsync(
+                client,
+                "/lol-gameflow/v1/spectate/launch",
+                targetName,
+                cancellationToken);
             if (result.IsSuccess)
             {
                 _logger.LogInformation("League Client API accepted spectator launch at /lol-gameflow/v1/spectate/launch.");
-                return await WaitForProperSpectateProcessAsync(existingGameProcessIds, client, activeGame.GameId, cancellationToken);
+                return await WaitForProperSpectateProcessAsync(
+                    existingGameProcessIds,
+                    client,
+                    activeGame.GameId,
+                    cancellationToken);
             }
 
             Process? existingProcess = await TryAdoptAlreadyRunningWatchAsync(
@@ -234,16 +286,29 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
                 return existingProcess;
             }
 
-            launchErrors.Add(FormatLaunchError("/lol-gameflow/v1/spectate/launch", result, activeGame, launchPuuid));
-            LogLaunchFailure("/lol-gameflow/v1/spectate/launch", result, activeGame, launchPuuid);
+            launchErrors.Add(FormatLaunchError(
+                "/lol-gameflow/v1/spectate/launch",
+                result,
+                activeGame,
+                launchPuuid));
+            _logger.LogWarning(
+                "League Client API spectator launch failed at {Path}: {StatusCode} {ResponseBody}",
+                "/lol-gameflow/v1/spectate/launch",
+                result.StatusCode,
+                RedactLaunchSecrets(result.ResponseBody, activeGame, launchPuuid));
         }
+
         foreach ((string path, object body) in requests)
         {
             LaunchAttemptResult result = await PostJsonAsync(client, path, body, cancellationToken);
             if (result.IsSuccess)
             {
                 _logger.LogInformation("League Client API accepted spectator launch at {Path}.", path);
-                return await WaitForProperSpectateProcessAsync(existingGameProcessIds, client, activeGame.GameId, cancellationToken);
+                return await WaitForProperSpectateProcessAsync(
+                    existingGameProcessIds,
+                    client,
+                    activeGame.GameId,
+                    cancellationToken);
             }
 
             Process? existingProcess = await TryAdoptAlreadyRunningWatchAsync(
@@ -258,12 +323,22 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             }
 
             launchErrors.Add(FormatLaunchError(path, result, activeGame, launchPuuid));
-            LogLaunchFailure(path, result, activeGame, launchPuuid);
+            _logger.LogWarning(
+                "League Client API spectator launch failed at {Path}: {StatusCode} {ResponseBody}",
+                path,
+                result.StatusCode,
+                RedactLaunchSecrets(result.ResponseBody, activeGame, launchPuuid));
         }
-        LaunchAttemptResult watchResult = await PostJsonAsync(client, "/lol-gameflow/v1/watch/launch", command.Arguments, cancellationToken);
+
+        LaunchAttemptResult watchResult = await PostJsonAsync(
+            client,
+            "/lol-gameflow/v1/watch/launch",
+            command.Arguments,
+            cancellationToken);
         if (watchResult.IsSuccess)
         {
-            _logger.LogInformation("League Client API accepted terminal-style spectator launch at /lol-gameflow/v1/watch/launch.");
+            _logger.LogInformation(
+                "League Client API accepted terminal-style spectator launch at /lol-gameflow/v1/watch/launch.");
             return await WaitForWatchSpectateProcessAsync(existingGameProcessIds, client, cancellationToken);
         }
 
@@ -278,8 +353,17 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             return alreadyRunningProcess;
         }
 
-        launchErrors.Add(FormatLaunchError("/lol-gameflow/v1/watch/launch", watchResult, activeGame, launchPuuid));
-        LogLaunchFailure("/lol-gameflow/v1/watch/launch", watchResult, activeGame, launchPuuid);
+        launchErrors.Add(FormatLaunchError(
+            "/lol-gameflow/v1/watch/launch",
+            watchResult,
+            activeGame,
+            launchPuuid));
+        _logger.LogWarning(
+            "League Client API spectator launch failed at {Path}: {StatusCode} {ResponseBody}",
+            "/lol-gameflow/v1/watch/launch",
+            watchResult.StatusCode,
+            RedactLaunchSecrets(watchResult.ResponseBody, activeGame, launchPuuid));
+
         throw new InvalidOperationException(
             "League Client API did not accept a proper spectator launch. "
             + "The terminal-style watch launch also failed. "
@@ -346,14 +430,6 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         }
     }
 
-    private void LogLaunchFailure(string path, LaunchAttemptResult result, ActiveGame activeGame, string? participantPuuid)
-    {
-        _logger.LogWarning(
-            "League Client API spectator launch failed at {Path}: {StatusCode} {ResponseBody}",
-            path,
-            result.StatusCode,
-            RedactLaunchSecrets(result.ResponseBody, activeGame, participantPuuid));
-    }
     private static async Task<string?> TryResolveLeagueClientPuuidAsync(
         HttpClient client,
         RiotId? target,
@@ -401,35 +477,44 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             ? puuid.GetString()
             : null;
     }
+
     private static IEnumerable<string> GetClientSpectateTargetNames(RiotId? target)
     {
         if (target is null || string.IsNullOrWhiteSpace(target.GameName))
         {
             yield break;
         }
+
         yield return target.GameName;
+
         if (!string.IsNullOrWhiteSpace(target.TagLine))
         {
             yield return target.ToString();
         }
     }
+
     private static async Task<LaunchAttemptResult> PostJsonAsync(
         HttpClient client,
         string path,
         object body,
         CancellationToken cancellationToken)
     {
-        using StringContent content = new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        using StringContent content = new(
+            JsonSerializer.Serialize(body),
+            Encoding.UTF8,
+            "application/json");
         using HttpResponseMessage response = await client.PostAsync(path, content, cancellationToken);
         string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
         return new LaunchAttemptResult(response.IsSuccessStatusCode, (int)response.StatusCode, responseBody);
     }
+
     private static string FormatLaunchError(
         string path,
         LaunchAttemptResult result,
         ActiveGame activeGame,
         string? participantPuuid) =>
         $"{path}: {result.StatusCode} {RedactLaunchSecrets(result.ResponseBody, activeGame, participantPuuid)}";
+
     private async Task EnsureLeagueClientLoggedInAsync(HttpClient client, CancellationToken cancellationToken)
     {
         using HttpResponseMessage response = await client.GetAsync("/lol-login/v1/session", cancellationToken);
@@ -437,11 +522,13 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         {
             return;
         }
+
         string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
         throw new InvalidOperationException(
             "League Client is running but is not logged in. Log into the League Client before starting a spectator launch. "
             + $"LCU login session response: {(int)response.StatusCode} {responseBody}");
     }
+
     private static async Task<Process> WaitForProperSpectateProcessAsync(
         HashSet<int> existingGameProcessIds,
         HttpClient client,
@@ -450,20 +537,40 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
     {
         Process? process = null;
         string? lastPhase = null;
+        bool? lastSpectate = null;
+        string? lastWatch = null;
+        long? lastSessionGameId = null;
+
         for (int attempt = 0; attempt < 80; attempt++)
         {
-            process ??= FindNewLeagueProcess(existingGameProcessIds);
+            process ??= Process.GetProcessesByName("League of Legends")
+                .Where(value => !existingGameProcessIds.Contains(value.Id))
+                .OrderByDescending(value => value.StartTime)
+                .FirstOrDefault();
+
             lastPhase = await TryGetJsonStringAsync(client, "/lol-gameflow/v1/gameflow-phase", cancellationToken);
-            if (process is not null && string.Equals(lastPhase, "InProgress", StringComparison.Ordinal))
+            lastSpectate = await TryGetJsonBoolAsync(client, "/lol-gameflow/v1/spectate", cancellationToken);
+            lastWatch = await TryGetJsonStringAsync(client, "/lol-gameflow/v1/watch", cancellationToken);
+            lastSessionGameId = await TryGetSessionGameIdAsync(client, cancellationToken);
+
+            if (process is not null
+                && string.Equals(lastPhase, "InProgress", StringComparison.Ordinal)
+                && lastSpectate == true
+                && (lastSessionGameId is null || lastSessionGameId == expectedGameId))
             {
                 return process;
             }
+
             await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
         }
+
         throw new InvalidOperationException(
             "League Client API accepted spectator launch, but no proper spectator session appeared. "
-            + $"GameId={expectedGameId}; ProcessStarted={process is not null}; Phase={lastPhase ?? "<unknown>"}.");
+            + $"ProcessStarted={process is not null}; Phase={lastPhase ?? "<unknown>"}; "
+            + $"Spectate={lastSpectate?.ToString() ?? "<unknown>"}; Watch={lastWatch ?? "<unknown>"}; "
+            + $"SessionGameId={lastSessionGameId?.ToString() ?? "<unknown>"}.");
     }
+
     private static async Task<Process> WaitForWatchSpectateProcessAsync(
         HashSet<int> existingGameProcessIds,
         HttpClient client,
@@ -471,25 +578,27 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
     {
         Process? process = null;
         string? lastWatch = null;
+
         for (int attempt = 0; attempt < 80; attempt++)
         {
-            process ??= FindNewLeagueProcess(existingGameProcessIds);
+            process ??= Process.GetProcessesByName("League of Legends")
+                .Where(value => !existingGameProcessIds.Contains(value.Id))
+                .OrderByDescending(value => value.StartTime)
+                .FirstOrDefault();
             lastWatch = await TryGetJsonStringAsync(client, "/lol-gameflow/v1/watch", cancellationToken);
+
             if (process is not null && !process.HasExited)
             {
                 return process;
             }
+
             await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
         }
+
         throw new InvalidOperationException(
             "League Client API accepted terminal-style spectator launch, but no League game process appeared. "
             + $"Watch={lastWatch ?? "<unknown>"}.");
     }
-    private static Process? FindNewLeagueProcess(HashSet<int> existingGameProcessIds) =>
-        Process.GetProcessesByName("League of Legends")
-            .Where(process => !existingGameProcessIds.Contains(process.Id))
-            .OrderByDescending(process => process.StartTime)
-            .FirstOrDefault();
 
     private static async Task<Process?> TryGetExistingSpectateProcessAsync(
         HttpClient client,
@@ -651,7 +760,12 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
     private static FileInfo? TryGetLatestR3dLog(string executablePath)
     {
         string? gameDirectory = Path.GetDirectoryName(executablePath);
-        DirectoryInfo? installDirectory = gameDirectory is null ? null : Directory.GetParent(gameDirectory);
+        if (gameDirectory is null)
+        {
+            return null;
+        }
+
+        DirectoryInfo? installDirectory = Directory.GetParent(gameDirectory);
         if (installDirectory is null)
         {
             return null;
@@ -676,7 +790,10 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         result.StatusCode is 400 or 403
         && result.ResponseBody.Contains("watch is already running", StringComparison.OrdinalIgnoreCase);
 
-    private static async Task<string?> TryGetJsonStringAsync(HttpClient client, string path, CancellationToken cancellationToken)
+    private static async Task<string?> TryGetJsonStringAsync(
+        HttpClient client,
+        string path,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -685,9 +802,12 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             {
                 return null;
             }
+
             string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
             using JsonDocument document = JsonDocument.Parse(responseBody);
-            return document.RootElement.ValueKind == JsonValueKind.String ? document.RootElement.GetString() : null;
+            return document.RootElement.ValueKind == JsonValueKind.String
+                ? document.RootElement.GetString()
+                : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -695,7 +815,10 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         }
     }
 
-    private static async Task<bool?> TryGetJsonBoolAsync(HttpClient client, string path, CancellationToken cancellationToken)
+    private static async Task<bool?> TryGetJsonBoolAsync(
+        HttpClient client,
+        string path,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -747,18 +870,32 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
     private static string? GetLeagueClientLockfilePath(string executablePath)
     {
         string? gameDirectory = Path.GetDirectoryName(executablePath);
-        DirectoryInfo? installDirectory = gameDirectory is null ? null : Directory.GetParent(gameDirectory);
+        if (gameDirectory is null)
+        {
+            return null;
+        }
+
+        DirectoryInfo? installDirectory = Directory.GetParent(gameDirectory);
         return installDirectory is null ? null : Path.Combine(installDirectory.FullName, "lockfile");
     }
+
     private static LeagueClientLockfile? TryReadLeagueClientLockfile(string path)
     {
-        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using FileStream stream = new(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
         using StreamReader reader = new(stream, Encoding.UTF8);
         string[] parts = reader.ReadToEnd().Trim().Split(':');
-        return parts.Length < 5 || !int.TryParse(parts[2], out int port)
-            ? null
-            : new LeagueClientLockfile(port, parts[3], parts[4]);
+        if (parts.Length < 5 || !int.TryParse(parts[2], out int port))
+        {
+            return null;
+        }
+
+        return new LeagueClientLockfile(port, parts[3], parts[4]);
     }
+
     private static string GetQueueType(long queueId) => queueId switch
     {
         400 => "NORMAL",
@@ -766,8 +903,9 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         430 => "NORMAL",
         440 => "RANKED_FLEX_SR",
         450 => "ARAM",
-        _ => string.Empty
+        _ => ""
     };
+
     private static string RedactLaunchSecrets(string value, ActiveGame activeGame, string? participantPuuid)
     {
         string redacted = value.Replace(activeGame.EncryptionKey, "[spectator-key]", StringComparison.Ordinal);
@@ -775,14 +913,52 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             ? redacted
             : redacted.Replace(participantPuuid, "[participant-puuid]", StringComparison.Ordinal);
     }
+
     private static string BuildArgumentString(IReadOnlyList<string> arguments) =>
         string.Join(" ", arguments.Select(QuoteArgument));
-    private static string QuoteArgument(string argument) =>
-        argument.Length == 0
-            ? "\"\""
-            : argument.Any(char.IsWhiteSpace) || argument.Contains('"')
-                ? $"\"{argument.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\""
-                : argument;
+
+    private static string QuoteArgument(string argument)
+    {
+        if (argument.Length == 0)
+        {
+            return "\"\"";
+        }
+
+        if (!argument.Any(char.IsWhiteSpace) && !argument.Contains('"'))
+        {
+            return argument;
+        }
+
+        StringBuilder builder = new();
+        builder.Append('"');
+        int backslashes = 0;
+        foreach (char character in argument)
+        {
+            if (character == '\\')
+            {
+                backslashes++;
+                continue;
+            }
+
+            if (character == '"')
+            {
+                builder.Append('\\', backslashes * 2 + 1);
+                builder.Append(character);
+                backslashes = 0;
+                continue;
+            }
+
+            builder.Append('\\', backslashes);
+            backslashes = 0;
+            builder.Append(character);
+        }
+
+        builder.Append('\\', backslashes * 2);
+        builder.Append('"');
+        return builder.ToString();
+    }
+
     private sealed record LeagueClientLockfile(int Port, string Password, string Protocol);
+
     private sealed record LaunchAttemptResult(bool IsSuccess, int StatusCode, string ResponseBody);
 }
