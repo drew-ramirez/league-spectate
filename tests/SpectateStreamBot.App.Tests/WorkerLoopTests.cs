@@ -154,6 +154,88 @@ public sealed class WorkerLoopTests
         Assert.Equal(BotState.InGame, supervisor.CurrentState);
     }
 
+    [Fact]
+    public async Task RunOnceAsync_WhenRiotGameEndsButSpectatorIsStillRunning_KeepsInGameScene()
+    {
+        ActiveGame activeGame = CreateActiveGame();
+        MockRiotSpectatorClient spectatorClient = new(activeGame);
+        MockObsController obsController = new();
+        MockLeagueLauncher launcher = new() { SessionState = SpectatorSessionState.Running };
+        MockOverlayWriter overlayWriter = new();
+        MockClock clock = new(DateTimeOffset.UnixEpoch.AddMinutes(10));
+        StreamSupervisor supervisor = new(
+            new MockRiotAccountClient(),
+            spectatorClient,
+            new MockRiotMatchClient(),
+            obsController,
+            new MockTwitchController(),
+            launcher,
+            overlayWriter,
+            new MockMatchRepository(),
+            new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
+            clock,
+            Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
+            Options.Create(new ObsOptions()),
+            Options.Create(new LeagueOptions()),
+            Options.Create(new StreamOptions()),
+            NullLogger<StreamSupervisor>.Instance);
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+        obsController.SceneHistory.Clear();
+        overlayWriter.States.Clear();
+        spectatorClient.ActiveGame = null;
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(BotState.InGame, supervisor.CurrentState);
+        Assert.Contains("InGame", obsController.SceneHistory);
+        Assert.DoesNotContain("PostGameSummary", obsController.SceneHistory);
+        Assert.DoesNotContain("BetweenGames", obsController.SceneHistory);
+        Assert.Contains(overlayWriter.States, state => state.Status == "ingame");
+        Assert.Equal(0, launcher.StopCount);
+    }
+
+    [Fact]
+    public async Task RunOnceAsync_WhenRiotGameEndsAndSpectatorReplayFinished_SwitchesBetweenGamesAndStopsSpectator()
+    {
+        ActiveGame activeGame = CreateActiveGame();
+        MockRiotSpectatorClient spectatorClient = new(activeGame);
+        MockObsController obsController = new();
+        MockLeagueLauncher launcher = new();
+        MockOverlayWriter overlayWriter = new();
+        MockClock clock = new(DateTimeOffset.UnixEpoch.AddMinutes(10));
+        StreamSupervisor supervisor = new(
+            new MockRiotAccountClient(),
+            spectatorClient,
+            new MockRiotMatchClient(),
+            obsController,
+            new MockTwitchController(),
+            launcher,
+            overlayWriter,
+            new MockMatchRepository(),
+            new CameraFollowService(new MockWindowController(), NullLogger<CameraFollowService>.Instance),
+            clock,
+            Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
+            Options.Create(new ObsOptions()),
+            Options.Create(new LeagueOptions()),
+            Options.Create(new StreamOptions()),
+            NullLogger<StreamSupervisor>.Instance);
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+        obsController.SceneHistory.Clear();
+        overlayWriter.States.Clear();
+        spectatorClient.ActiveGame = null;
+        launcher.SessionState = SpectatorSessionState.Finished;
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, launcher.StopCount);
+        Assert.Contains("PostGameSummary", obsController.SceneHistory);
+        Assert.Contains("BetweenGames", obsController.SceneHistory);
+        Assert.Contains(overlayWriter.States, state => state.Status == "postgame");
+        Assert.Contains(overlayWriter.States, state => state.Status == "between_games");
+    }
+
     private static ActiveGame CreateActiveGame() =>
         new(
             123,

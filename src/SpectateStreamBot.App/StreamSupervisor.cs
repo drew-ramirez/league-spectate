@@ -159,6 +159,25 @@ public sealed class StreamSupervisor
                 return;
             }
 
+            if (activeGame is null)
+            {
+                SpectatorSessionState sessionState = _leagueLauncher.GetSessionState(_currentSession);
+                if (sessionState == SpectatorSessionState.Running)
+                {
+                    _logger.LogInformation(
+                        "Riot no longer reports active game {GameId}, but spectator replay is still running. Keeping in-game scene until spectator end.",
+                        _currentSession.ActiveGame.GameId);
+                    await TrySetSceneAsync(_obsOptions.SceneInGame, cancellationToken);
+                    await WriteInGameAsync(_currentSession.ActiveGame, cancellationToken);
+                    return;
+                }
+
+                _logger.LogInformation(
+                    "Spectator replay for game {GameId} is {SessionState}; finishing stream session.",
+                    _currentSession.ActiveGame.GameId,
+                    sessionState);
+            }
+
             await FinishGameAsync(cancellationToken);
             return;
         }
