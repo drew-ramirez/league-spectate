@@ -78,6 +78,73 @@ public sealed class WorkerLoopTests
         Assert.Contains(overlayWriter.States, state => state.Status == "ingame");
     }
 
+    [Fact]
+    public async Task RunOnceAsync_WhenFirstSpectatorProcessDies_RetriesBeforeStartingObs()
+    {
+        ActiveGame activeGame = CreateActiveGame();
+        MockRiotSpectatorClient spectatorClient = new(activeGame);
+        MockObsController obsController = new();
+        MockLeagueLauncher launcher = new();
+        launcher.SessionRunningResults.Enqueue(false);
+        launcher.SessionRunningResults.Enqueue(true);
+        MockOverlayWriter overlayWriter = new();
+        MockClock clock = new(DateTimeOffset.UnixEpoch.AddMinutes(10));
+        StreamSupervisor supervisor = new(
+            new MockRiotAccountClient(),
+            spectatorClient,
+            new MockRiotMatchClient(),
+            obsController,
+            new MockTwitchController(),
+            launcher,
+            overlayWriter,
+            new MockMatchRepository(),
+            clock,
+            Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
+            Options.Create(new ObsOptions()),
+            Options.Create(new StreamOptions()),
+            NullLogger<StreamSupervisor>.Instance);
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, launcher.LaunchCount);
+        Assert.Equal(1, obsController.StartCount);
+        Assert.Equal(BotState.InGame, supervisor.CurrentState);
+    }
+
+    [Fact]
+    public async Task RunOnceAsync_WhenSpectatorDownloadFailsWhileGameIsActive_StopsAndRelaunches()
+    {
+        ActiveGame activeGame = CreateActiveGame();
+        MockRiotSpectatorClient spectatorClient = new(activeGame);
+        MockObsController obsController = new();
+        MockLeagueLauncher launcher = new();
+        MockOverlayWriter overlayWriter = new();
+        MockClock clock = new(DateTimeOffset.UnixEpoch.AddMinutes(10));
+        StreamSupervisor supervisor = new(
+            new MockRiotAccountClient(),
+            spectatorClient,
+            new MockRiotMatchClient(),
+            obsController,
+            new MockTwitchController(),
+            launcher,
+            overlayWriter,
+            new MockMatchRepository(),
+            clock,
+            Options.Create(new RiotOptions { GameName = "FriendName", TagLine = "NA1", PollSeconds = 1 }),
+            Options.Create(new ObsOptions()),
+            Options.Create(new StreamOptions()),
+            NullLogger<StreamSupervisor>.Instance);
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+        launcher.SessionState = SpectatorSessionState.Failed;
+
+        await supervisor.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, launcher.LaunchCount);
+        Assert.Equal(1, launcher.StopCount);
+        Assert.Equal(BotState.InGame, supervisor.CurrentState);
+    }
+
     private static ActiveGame CreateActiveGame() =>
         new(
             123,
@@ -164,6 +231,14 @@ public sealed class WorkerLoopTests
     {
         public int LaunchCount { get; private set; }
 
+        public bool SessionRunning { get; set; } = true;
+
+        public SpectatorSessionState SessionState { get; set; } = SpectatorSessionState.Running;
+
+        public int StopCount { get; private set; }
+
+        public Queue<bool> SessionRunningResults { get; } = new();
+
         public Task<StreamSession> LaunchAsync(
             ActiveGame activeGame,
             RiotId? target,
@@ -171,14 +246,28 @@ public sealed class WorkerLoopTests
             CancellationToken cancellationToken)
         {
             LaunchCount++;
+            SessionRunning = true;
+            SessionState = SpectatorSessionState.Running;
             return Task.FromResult(new StreamSession(Guid.NewGuid(), activeGame, DateTimeOffset.UnixEpoch, ProcessId: 100));
         }
 
-        public bool IsSessionRunning(StreamSession session) => true;
+        public bool IsSessionRunning(StreamSession session) =>
+            SessionRunningResults.Count == 0
+                ? SessionRunning && SessionState is not SpectatorSessionState.Exited
+                : SessionRunningResults.Dequeue();
 
-        public SpectatorSessionState GetSessionState(StreamSession session) => SpectatorSessionState.Running;
+        public SpectatorSessionState GetSessionState(StreamSession session) =>
+            SessionRunning
+                ? SessionState
+                : SpectatorSessionState.Exited;
 
-        public Task StopSessionAsync(StreamSession session, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopSessionAsync(StreamSession session, CancellationToken cancellationToken)
+        {
+            StopCount++;
+            SessionRunning = false;
+            SessionState = SpectatorSessionState.Exited;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class MockOverlayWriter : IOverlayStateWriter

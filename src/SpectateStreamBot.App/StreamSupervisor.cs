@@ -29,8 +29,11 @@ public sealed class StreamSupervisor
     private string? _targetPuuid;
     private StreamSession? _currentSession;
     private DateTimeOffset? _betweenGamesSince;
+    private long? _currentLaunchGameId;
+    private int _currentLaunchAttempts;
     private bool _streamActive;
     private TimeSpan _nextDelay;
+    private const int MaxLaunchAttemptsPerGame = 3;
 
     public StreamSupervisor(
         IRiotAccountClient accountClient,
@@ -120,6 +123,27 @@ public sealed class StreamSupervisor
         {
             if (activeGame is not null && activeGame.GameId == _currentSession.ActiveGame.GameId)
             {
+                SpectatorSessionState sessionState = _leagueLauncher.GetSessionState(_currentSession);
+                if (sessionState is SpectatorSessionState.Failed or SpectatorSessionState.Exited
+                    || !_leagueLauncher.IsSessionRunning(_currentSession))
+                {
+                    _logger.LogWarning(
+                        "Spectator session for game {GameId} is {SessionState}.",
+                        _currentSession.ActiveGame.GameId,
+                        sessionState);
+                    await TryStopSpectatorSessionAsync(_currentSession, cancellationToken);
+                    ClearCurrentSession();
+
+                    if (_currentLaunchAttempts < MaxLaunchAttemptsPerGame)
+                    {
+                        await StartGameAsync(activeGame, cancellationToken);
+                        return;
+                    }
+
+                    throw new InvalidOperationException(
+                        $"Spectator process exited after {MaxLaunchAttemptsPerGame} launch attempts for game {activeGame.GameId}.");
+                }
+
                 await WriteInGameAsync(activeGame, cancellationToken);
                 return;
             }
@@ -144,6 +168,36 @@ public sealed class StreamSupervisor
 
     private async Task StartGameAsync(ActiveGame activeGame, CancellationToken cancellationToken)
     {
+        if (_currentLaunchGameId != activeGame.GameId)
+        {
+            _currentLaunchGameId = activeGame.GameId;
+            _currentLaunchAttempts = 0;
+        }
+
+        while (_currentLaunchAttempts < MaxLaunchAttemptsPerGame)
+        {
+            _currentLaunchAttempts++;
+            await StartGameAttemptAsync(activeGame, cancellationToken);
+            if (_leagueLauncher.IsSessionRunning(_currentSession!))
+            {
+                await CompleteStartedGameAsync(activeGame, cancellationToken);
+                return;
+            }
+
+            _logger.LogWarning(
+                "Spectator process exited immediately after launch for game {GameId}. Attempt {Attempt}/{MaxAttempts}.",
+                activeGame.GameId,
+                _currentLaunchAttempts,
+                MaxLaunchAttemptsPerGame);
+            _currentSession = null;
+        }
+
+        throw new InvalidOperationException(
+            $"Spectator process exited immediately after {MaxLaunchAttemptsPerGame} launch attempts for game {activeGame.GameId}.");
+    }
+
+    private async Task StartGameAttemptAsync(ActiveGame activeGame, CancellationToken cancellationToken)
+    {
         _betweenGamesSince = null;
         _stateMachine.Apply(BotEvent.ActiveGameFound, _clock.Now);
         await TrySetSceneAsync(_obsOptions.SceneLoading, cancellationToken);
@@ -154,7 +208,10 @@ public sealed class StreamSupervisor
         _currentSession = await _leagueLauncher.LaunchAsync(activeGame, _target, _targetPuuid, cancellationToken);
         _logger.LogInformation("Spectator launch accepted. Session={SessionId}; ProcessId={ProcessId}.", _currentSession.SessionId, _currentSession.ProcessId);
         _stateMachine.Apply(BotEvent.SpectatorLaunched, _clock.Now);
+    }
 
+    private async Task CompleteStartedGameAsync(ActiveGame activeGame, CancellationToken cancellationToken)
+    {
         await EnsureStreamStartedAsync(cancellationToken);
 
         _stateMachine.Apply(BotEvent.StreamStarted, _clock.Now);
@@ -173,7 +230,7 @@ public sealed class StreamSupervisor
             ?? throw new InvalidOperationException("Cannot finish a game without an active stream session.");
         _stateMachine.Apply(BotEvent.ActiveGameMissing, _clock.Now);
         await TrySetSceneAsync(_obsOptions.ScenePostGame, cancellationToken);
-        await _leagueLauncher.StopSessionAsync(finishedSession, cancellationToken);
+        await TryStopSpectatorSessionAsync(finishedSession, cancellationToken);
         await WriteOverlayAsync("postgame", finishedSession.ActiveGame, null, null, null, cancellationToken);
 
         _stateMachine.Apply(BotEvent.PostgameRequested, _clock.Now);
@@ -190,6 +247,23 @@ public sealed class StreamSupervisor
         _betweenGamesSince = _clock.Now;
         await TrySetSceneAsync(_obsOptions.SceneBetweenGames, cancellationToken);
         await WriteOverlayAsync("between_games", null, lastGame, rollingStats, null, cancellationToken);
+    }
+
+    private void ClearCurrentSession()
+    {
+        _currentSession = null;
+    }
+
+    private async Task TryStopSpectatorSessionAsync(StreamSession session, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _leagueLauncher.StopSessionAsync(session, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to stop spectator session for game {GameId}.", session.ActiveGame.GameId);
+        }
     }
 
     private async Task ContinueBetweenGamesAsync(ActiveGame? activeGame, CancellationToken cancellationToken)
