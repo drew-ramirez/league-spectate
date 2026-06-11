@@ -197,6 +197,18 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
                 _logger.LogInformation("League Client API accepted spectator launch at /lol-gameflow/v1/spectate/launch.");
                 return await WaitForProperSpectateProcessAsync(existingGameProcessIds, client, activeGame.GameId, cancellationToken);
             }
+
+            Process? existingProcess = await TryAdoptAlreadyRunningWatchAsync(
+                client,
+                activeGame.GameId,
+                command,
+                result,
+                cancellationToken);
+            if (existingProcess is not null)
+            {
+                return existingProcess;
+            }
+
             launchErrors.Add(FormatLaunchError("/lol-gameflow/v1/spectate/launch", result, activeGame, launchPuuid));
             LogLaunchFailure("/lol-gameflow/v1/spectate/launch", result, activeGame, launchPuuid);
         }
@@ -208,6 +220,18 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
                 _logger.LogInformation("League Client API accepted spectator launch at {Path}.", path);
                 return await WaitForProperSpectateProcessAsync(existingGameProcessIds, client, activeGame.GameId, cancellationToken);
             }
+
+            Process? existingProcess = await TryAdoptAlreadyRunningWatchAsync(
+                client,
+                activeGame.GameId,
+                command,
+                result,
+                cancellationToken);
+            if (existingProcess is not null)
+            {
+                return existingProcess;
+            }
+
             launchErrors.Add(FormatLaunchError(path, result, activeGame, launchPuuid));
             LogLaunchFailure(path, result, activeGame, launchPuuid);
         }
@@ -217,6 +241,18 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             _logger.LogInformation("League Client API accepted terminal-style spectator launch at /lol-gameflow/v1/watch/launch.");
             return await WaitForWatchSpectateProcessAsync(existingGameProcessIds, client, cancellationToken);
         }
+
+        Process? alreadyRunningProcess = await TryAdoptAlreadyRunningWatchAsync(
+            client,
+            activeGame.GameId,
+            command,
+            watchResult,
+            cancellationToken);
+        if (alreadyRunningProcess is not null)
+        {
+            return alreadyRunningProcess;
+        }
+
         launchErrors.Add(FormatLaunchError("/lol-gameflow/v1/watch/launch", watchResult, activeGame, launchPuuid));
         LogLaunchFailure("/lol-gameflow/v1/watch/launch", watchResult, activeGame, launchPuuid);
         throw new InvalidOperationException(
@@ -224,6 +260,35 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             + "The terminal-style watch launch also failed. "
             + $"Last errors: {string.Join(" | ", launchErrors.TakeLast(4))}");
     }
+
+    private async Task<Process?> TryAdoptAlreadyRunningWatchAsync(
+        HttpClient client,
+        long expectedGameId,
+        SpectatorCommand command,
+        LaunchAttemptResult result,
+        CancellationToken cancellationToken)
+    {
+        if (!IsAlreadyRunningWatchError(result))
+        {
+            return null;
+        }
+
+        Process? process = await TryGetExistingSpectateProcessAsync(
+            client,
+            expectedGameId,
+            command.FileName,
+            cancellationToken);
+        if (process is null)
+        {
+            return null;
+        }
+
+        _logger.LogInformation(
+            "League Client reports a watch is already running; adopting existing spectator process PID {ProcessId}.",
+            process.Id);
+        return process;
+    }
+
     private void LogLaunchFailure(string path, LaunchAttemptResult result, ActiveGame activeGame, string? participantPuuid)
     {
         _logger.LogWarning(
@@ -368,6 +433,96 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             .Where(process => !existingGameProcessIds.Contains(process.Id))
             .OrderByDescending(process => process.StartTime)
             .FirstOrDefault();
+
+    private static async Task<Process?> TryGetExistingSpectateProcessAsync(
+        HttpClient client,
+        long expectedGameId,
+        string executablePath,
+        CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            string? phase = await TryGetJsonStringAsync(client, "/lol-gameflow/v1/gameflow-phase", cancellationToken);
+            bool? spectate = await TryGetJsonBoolAsync(client, "/lol-gameflow/v1/spectate", cancellationToken);
+            string? watch = await TryGetJsonStringAsync(client, "/lol-gameflow/v1/watch", cancellationToken);
+            long? sessionGameId = await TryGetSessionGameIdAsync(client, cancellationToken);
+
+            bool sessionMatches = sessionGameId == expectedGameId
+                || (sessionGameId is null && LatestR3dLogMatchesGame(executablePath, expectedGameId));
+            bool spectating = spectate == true || !string.IsNullOrWhiteSpace(watch);
+            if (spectating
+                && sessionMatches
+                && (string.Equals(phase, "InProgress", StringComparison.Ordinal)
+                    || string.Equals(watch, "WatchInProgress", StringComparison.Ordinal)))
+            {
+                return Process.GetProcessesByName("League of Legends")
+                    .Where(process => !process.HasExited)
+                    .OrderByDescending(process => process.StartTime)
+                    .FirstOrDefault();
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+        }
+
+        return null;
+    }
+
+    private static bool LatestR3dLogMatchesGame(string executablePath, long expectedGameId)
+    {
+        FileInfo? logFile = TryGetLatestR3dLog(executablePath);
+        return logFile is not null && R3dLogHasGameId(logFile, expectedGameId);
+    }
+
+    private static bool R3dLogHasGameId(FileInfo logFile, long expectedGameId)
+    {
+        string gameStartMarker = $"GameStartData::GameID={expectedGameId}";
+        string sessionMarker = $"GameID({expectedGameId})";
+        using FileStream stream = new(
+            logFile.FullName,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using StreamReader reader = new(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Contains(gameStartMarker, StringComparison.Ordinal)
+                || line.Contains(sessionMarker, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static FileInfo? TryGetLatestR3dLog(string executablePath)
+    {
+        string? gameDirectory = Path.GetDirectoryName(executablePath);
+        DirectoryInfo? installDirectory = gameDirectory is null ? null : Directory.GetParent(gameDirectory);
+        if (installDirectory is null)
+        {
+            return null;
+        }
+
+        string gameLogsDirectory = Path.Combine(installDirectory.FullName, "Logs", "GameLogs");
+        if (!Directory.Exists(gameLogsDirectory))
+        {
+            return null;
+        }
+
+        return new DirectoryInfo(gameLogsDirectory)
+            .EnumerateDirectories()
+            .OrderByDescending(directory => directory.LastWriteTimeUtc)
+            .Take(1)
+            .SelectMany(directory => directory.EnumerateFiles("*r3dlog.txt"))
+            .OrderByDescending(file => file.LastWriteTimeUtc)
+            .FirstOrDefault();
+    }
+
+    private static bool IsAlreadyRunningWatchError(LaunchAttemptResult result) =>
+        result.StatusCode is 400 or 403
+        && result.ResponseBody.Contains("watch is already running", StringComparison.OrdinalIgnoreCase);
+
     private static async Task<string?> TryGetJsonStringAsync(HttpClient client, string path, CancellationToken cancellationToken)
     {
         try
@@ -386,6 +541,56 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             return null;
         }
     }
+
+    private static async Task<bool?> TryGetJsonBoolAsync(HttpClient client, string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using HttpResponseMessage response = await client.GetAsync(path, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            using JsonDocument document = JsonDocument.Parse(responseBody);
+            return document.RootElement.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => null
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<long?> TryGetSessionGameIdAsync(HttpClient client, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using HttpResponseMessage response = await client.GetAsync("/lol-gameflow/v1/session", cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            using JsonDocument document = JsonDocument.Parse(responseBody);
+            return document.RootElement.TryGetProperty("gameData", out JsonElement gameData)
+                && gameData.TryGetProperty("gameId", out JsonElement gameId)
+                && gameId.TryGetInt64(out long result)
+                    ? result
+                    : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     private static string? GetLeagueClientLockfilePath(string executablePath)
     {
         string? gameDirectory = Path.GetDirectoryName(executablePath);
