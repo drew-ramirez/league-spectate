@@ -11,6 +11,19 @@ namespace SpectateStreamBot.Infrastructure.League;
 
 public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
 {
+    private static readonly string[] R3dGameFinishedMarkers =
+    [
+        "Received Game End Packet",
+        "Finished Main Loop",
+        "Exiting Application"
+    ];
+
+    private static readonly string[] R3dGameFailedMarkers =
+    [
+        "Replay download failed",
+        "download disabled due to errors fetching data chunks"
+    ];
+
     private readonly SpectatorCommandBuilder _commandBuilder;
     private readonly ILogger<LeagueSpectatorLauncher> _logger;
     public LeagueSpectatorLauncher(SpectatorCommandBuilder commandBuilder, ILogger<LeagueSpectatorLauncher> logger)
@@ -47,9 +60,20 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
     public SpectatorSessionState GetSessionState(StreamSession session)
     {
         using Process? process = TryGetSessionProcess(session);
-        return process is not null && !process.HasExited
-            ? SpectatorSessionState.Running
-            : SpectatorSessionState.Finished;
+        if (process is null || process.HasExited)
+        {
+            return SpectatorSessionState.Exited;
+        }
+
+        SpectatorCommand command = _commandBuilder.Build(session.ActiveGame);
+        if (LatestR3dLogShowsGameFailed(command.FileName, session.ActiveGame.GameId))
+        {
+            return SpectatorSessionState.Failed;
+        }
+
+        return LatestR3dLogShowsGameFinished(command.FileName, session.ActiveGame.GameId)
+            ? SpectatorSessionState.Finished
+            : SpectatorSessionState.Running;
     }
     public async Task StopSessionAsync(StreamSession session, CancellationToken cancellationToken)
     {
@@ -164,6 +188,7 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
         string credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes($"riot:{lockfile.Password}"));
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", credentials);
         await EnsureLeagueClientLoggedInAsync(client, cancellationToken);
+        await StopFinishedExistingWatchAsync(client, command.FileName, activeGame.GameId, cancellationToken);
         HashSet<int> existingGameProcessIds = Process.GetProcessesByName("League of Legends")
             .Select(process => process.Id)
             .ToHashSet();
@@ -287,6 +312,38 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
             "League Client reports a watch is already running; adopting existing spectator process PID {ProcessId}.",
             process.Id);
         return process;
+    }
+
+    private async Task StopFinishedExistingWatchAsync(
+        HttpClient client,
+        string executablePath,
+        long nextGameId,
+        CancellationToken cancellationToken)
+    {
+        string? watch = await TryGetJsonStringAsync(client, "/lol-gameflow/v1/watch", cancellationToken);
+        if (string.IsNullOrWhiteSpace(watch)
+            || !LatestR3dLogShowsAnyTerminalState(executablePath))
+        {
+            return;
+        }
+
+        Process? process = Process.GetProcessesByName("League of Legends")
+            .Where(value => !value.HasExited)
+            .OrderByDescending(value => value.StartTime)
+            .FirstOrDefault();
+        if (process is null)
+        {
+            return;
+        }
+
+        _logger.LogInformation(
+            "Stopping finished existing League spectator process PID {ProcessId} before launching game {GameId}.",
+            process.Id,
+            nextGameId);
+        using (process)
+        {
+            await StopProcessAsync(process, process.Id, cancellationToken);
+        }
     }
 
     private void LogLaunchFailure(string path, LaunchAttemptResult result, ActiveGame activeGame, string? participantPuuid)
@@ -471,6 +528,102 @@ public sealed class LeagueSpectatorLauncher : ILeagueSpectatorLauncher
     {
         FileInfo? logFile = TryGetLatestR3dLog(executablePath);
         return logFile is not null && R3dLogHasGameId(logFile, expectedGameId);
+    }
+
+    private static bool LatestR3dLogShowsGameFinished(string executablePath, long expectedGameId)
+    {
+        FileInfo? logFile = TryGetLatestR3dLog(executablePath);
+        if (logFile is null)
+        {
+            return false;
+        }
+
+        bool gameIdMatched = false;
+        bool gameFinished = false;
+        string gameStartMarker = $"GameStartData::GameID={expectedGameId}";
+        string sessionMarker = $"GameID({expectedGameId})";
+        using FileStream stream = new(
+            logFile.FullName,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using StreamReader reader = new(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Contains(gameStartMarker, StringComparison.Ordinal)
+                || line.Contains(sessionMarker, StringComparison.Ordinal))
+            {
+                gameIdMatched = true;
+            }
+
+            if (R3dGameFinishedMarkers.Any(marker => line.Contains(marker, StringComparison.Ordinal)))
+            {
+                gameFinished = true;
+            }
+        }
+
+        return gameIdMatched && gameFinished;
+    }
+
+    private static bool LatestR3dLogShowsGameFailed(string executablePath, long expectedGameId)
+    {
+        FileInfo? logFile = TryGetLatestR3dLog(executablePath);
+        if (logFile is null)
+        {
+            return false;
+        }
+
+        bool gameIdMatched = false;
+        bool gameFailed = false;
+        string gameStartMarker = $"GameStartData::GameID={expectedGameId}";
+        string sessionMarker = $"GameID({expectedGameId})";
+        using FileStream stream = new(
+            logFile.FullName,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using StreamReader reader = new(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Contains(gameStartMarker, StringComparison.Ordinal)
+                || line.Contains(sessionMarker, StringComparison.Ordinal))
+            {
+                gameIdMatched = true;
+            }
+
+            if (R3dGameFailedMarkers.Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            {
+                gameFailed = true;
+            }
+        }
+
+        return gameIdMatched && gameFailed;
+    }
+
+    private static bool LatestR3dLogShowsAnyTerminalState(string executablePath)
+    {
+        FileInfo? logFile = TryGetLatestR3dLog(executablePath);
+        if (logFile is null)
+        {
+            return false;
+        }
+
+        using FileStream stream = new(
+            logFile.FullName,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using StreamReader reader = new(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            if (R3dGameFinishedMarkers.Any(marker => line.Contains(marker, StringComparison.Ordinal))
+                || R3dGameFailedMarkers.Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool R3dLogHasGameId(FileInfo logFile, long expectedGameId)
